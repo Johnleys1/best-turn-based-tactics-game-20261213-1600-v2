@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Paper Knights — Turn-Based Tactics</title>
+<style>
+ html,body{margin:0;padding:0;background:#e9e2d0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+ #wrap{max-width:1280px;margin:0 auto;padding:10px}
+ canvas{display:block;width:100%;height:auto;background:#f7f1de;border-radius:14px;box-shadow:0 10px 34px rgba(60,45,20,.25);cursor:pointer}
+</style></head><body><div id="wrap"><canvas id="c" width="1280" height="720"></canvas></div>
+<script>
+"use strict";
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+const COLS=8,ROWS=6,CELL=92,BX=36,BY=118;
+const TYPES={
+ Knight:{hp:14,move:2,dmg:5,range:1,letter:'K',icon:'♞',desc:'HP 14 · Move 2 · Dmg 5 · Range 1'},
+ Archer:{hp:8, move:2,dmg:4,range:3,letter:'A',icon:'➶',desc:'HP 8 · Move 2 · Dmg 4 · Range 3'},
+ Rider: {hp:10,move:4,dmg:3,range:1,letter:'R',icon:'♟',desc:'HP 10 · Move 4 · Dmg 3 · Range 1'}
+};
+let level=1,round=1,units=[],selected=null,turn='player',busy=false,over=null,muted=false,msg='';
+let nextId=1;
+function U(team,type,x,y,bonusHp){const t=TYPES[type];return{id:nextId++,team,type,x,y,hp:t.hp+(bonusHp||0),maxHp:t.hp+(bonusHp||0),moved:false,attacked:false,flash:0};}
+function setup(lv){
+ level=lv;round=1;selected=null;turn='player';busy=false;over=null;units=[];nextId=1;
+ units.push(U('player','Knight',1,2),U('player','Knight',1,3),U('player','Archer',0,2),U('player','Rider',0,4));
+ if(lv===1){units.push(U('enemy','Knight',6,2),U('enemy','Archer',7,3),U('enemy','Rider',6,4));}
+ if(lv===2){units.push(U('enemy','Knight',6,1),U('enemy','Knight',6,4),U('enemy','Archer',7,2),U('enemy','Rider',5,3));}
+ if(lv===3){units.push(U('enemy','Knight',6,2,6),U('enemy','Knight',6,3),U('enemy','Archer',7,1),U('enemy','Archer',7,4),U('enemy','Rider',5,2));}
+ msg='Level '+lv+' — your move. Click a blue unit.';
+ draw();
+}
+const at=(x,y)=>units.find(u=>u.x===x&&u.y===y);
+const dist=(a,b)=>Math.abs(a.x-b.x)+Math.abs(a.y-b.y);
+function reachable(u){
+ if(u.moved)return[];
+ const seen=new Map(),q=[{x:u.x,y:u.y,d:0}];seen.set(u.x+','+u.y,0);const out=[];
+ while(q.length){const cur=q.shift();if(cur.d===TYPES[u.type].move)continue;
+  for(const[dx,dy]of[[1,0],[-1,0],[0,1],[0,-1]]){const x=cur.x+dx,y=cur.y+dy,k=x+','+y;
+   if(x<0||y<0||x>=COLS||y>=ROWS||seen.has(k)||at(x,y))continue;
+   seen.set(k,cur.d+1);out.push({x,y});q.push({x,y,d:cur.d+1});}}
+ return out;
+}
+function targets(u){if(u.attacked)return[];return units.filter(v=>v.team!==u.team&&dist(u,v)<=TYPES[u.type].range);}
+let AC=null;
+function beep(f,d,type){if(muted)return;try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();
+ const o=AC.createOscillator(),g=AC.createGain();o.type=type||'sine';o.frequency.value=f;
+ g.gain.setValueAtTime(.12,AC.currentTime);g.gain.exponentialRampToValueAtTime(.001,AC.currentTime+(d||.12));
+ o.connect(g).connect(AC.destination);o.start();o.stop(AC.currentTime+(d||.12));}catch(e){}}
+function checkOver(){
+ if(!units.some(u=>u.team==='enemy')){over=level<3?'next':'win';msg=level<3?'Victory! Level cleared.':'Victory! All levels cleared!';beep(660,.25);setTimeout(()=>beep(880,.3),160);}
+ else if(!units.some(u=>u.team==='player')){over='lose';msg='Defeat. Your knights have fallen.';beep(180,.4,'triangle');}
+}
+function attack(a,d){d.hp-=TYPES[a.type].dmg;a.attacked=true;d.flash=8;beep(220,.15,'square');
+ msg=a.type+' hits '+d.type+' for '+TYPES[a.type].dmg+'.';
+ if(d.hp<=0){units=units.filter(u=>u!==d);msg+=' '+d.type+' falls!';if(selected===d)selected=null;}
+ checkOver();}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function enemyTurn(){
+ if(busy||over)return;busy=true;turn='enemy';selected=null;msg='Enemy turn…';draw();await sleep(450);
+ for(const e of[...units.filter(u=>u.team==='enemy')]){
+  if(over)break;if(!units.includes(e))continue;
+  const foes=units.filter(u=>u.team==='player');if(!foes.length)break;
+  // move toward nearest foe (best reachable tile; stay if already in range of someone)
+  if(!targets(e).length){
+   const opts=[{x:e.x,y:e.y},...reachable(e)];
+   let best=opts[0],bs=1e9;
+   for(const o of opts){const d=Math.min(...foes.map(f=>Math.abs(o.x-f.x)+Math.abs(o.y-f.y)));
+    const score=d*10+(d<=TYPES[e.type].range?-50:0);
+    if(score<bs){bs=score;best=o;}}
+   if(best.x!==e.x||best.y!==e.y){e.x=best.x;e.y=best.y;e.moved=true;beep(340,.07);draw();await sleep(380);}
+  }
+  const ts=targets(e).sort((a,b)=>a.hp-b.hp);
+  if(ts.length){attack(e,ts[0]);draw();await sleep(420);}
+ }
+ if(!over){round++;turn='player';units.forEach(u=>{u.moved=false;u.attacked=false;});
+  msg='Round '+round+' — your move.';}
+ busy=false;draw();
+}
+// After a unit has both moved and attacked, hand control to the next ready
+// player unit so a turn flows without hunting for who is left; if none is
+// ready, nudge the player toward End Turn.
+function advanceIfDone(){
+ if(!selected||!(selected.moved&&selected.attacked))return;
+ const nxt=units.find(u=>u.team==='player'&&!(u.moved&&u.attacked));
+ selected=nxt||null;
+ if(nxt)msg+=' Next: '+nxt.type+'.';
+ else if(!over)msg+=' All units done — press End Turn.';
+}
+const BTNS={end:{x:830,y:470,w:380,h:64,label:'End Turn  ▶'},restart:{x:830,y:550,w:180,h:52,label:'↻ Restart'},
+ mute:{x:1030,y:550,w:180,h:52,label:''},big:{x:440,y:430,w:400,h:70,label:''}};
+cv.addEventListener('click',ev=>{
+ const r=cv.getBoundingClientRect(),mx=(ev.clientX-r.left)*1280/r.width,my=(ev.clientY-r.top)*720/r.height;
+ const hit=b=>mx>=b.x&&mx<=b.x+b.w&&my>=b.y&&my<=b.y+b.h;
+ if(hit(BTNS.mute)){muted=!muted;draw();return;}
+ if(hit(BTNS.restart)){setup(level);return;}
+ if(over){if(hit(BTNS.big)){setup(over==='next'?level+1:over==='win'?1:level);}return;}
+ if(busy||turn!=='player')return;
+ if(hit(BTNS.end)){enemyTurn();return;}
+ const gx=Math.floor((mx-BX)/CELL),gy=Math.floor((my-BY)/CELL);
+ if(gx<0||gy<0||gx>=COLS||gy>=ROWS)return;
+ const clicked=at(gx,gy);
+ if(selected&&clicked&&clicked.team==='enemy'&&targets(selected).includes(clicked)){
+  attack(selected,clicked);beep(520,.1);advanceIfDone();draw();return;}
+ if(selected&&!clicked&&reachable(selected).some(p=>p.x===gx&&p.y===gy)){
+  selected.x=gx;selected.y=gy;selected.moved=true;beep(440,.08);msg=selected.type+' moves. '+(selected.attacked?'':'Now attack, or pick another unit.');
+  advanceIfDone();draw();return;}
+ if(clicked&&clicked.team==='player'){selected=clicked;beep(600,.06);
+  msg=clicked.type+' selected — green: move, red: attack.';draw();return;}
+ selected=null;draw();
+});
+function rr(x,y,w,h,r){ctx.beginPath();ctx.roundRect(x,y,w,h,r);}
+function draw(){
+ ctx.clearRect(0,0,1280,720);
+ ctx.fillStyle='#f7f1de';ctx.fillRect(0,0,1280,720);
+ ctx.fillStyle='#2b2b3a';ctx.font='800 44px system-ui,sans-serif';ctx.textAlign='left';
+ ctx.fillText('♞ Paper Knights',36,58);
+ ctx.font='600 21px system-ui,sans-serif';ctx.fillStyle='#6b6250';
+ ctx.fillText('Level '+level+' of 3   ·   Round '+round+'   ·   '+(turn==='player'?'Your turn':'Enemy turn'),38,92);
+ // board
+ for(let y=0;y<ROWS;y++)for(let x=0;x<COLS;x++){
+  ctx.fillStyle=(x+y)%2?'#e8dcc0':'#fbf6e7';
+  ctx.fillRect(BX+x*CELL,BY+y*CELL,CELL,CELL);}
+ ctx.strokeStyle='#c9b98f';ctx.lineWidth=3;ctx.strokeRect(BX,BY,COLS*CELL,ROWS*CELL);
+ ctx.strokeStyle='rgba(160,140,100,.35)';ctx.lineWidth=1;
+ for(let x=1;x<COLS;x++){ctx.beginPath();ctx.moveTo(BX+x*CELL,BY);ctx.lineTo(BX+x*CELL,BY+ROWS*CELL);ctx.stroke();}
+ for(let y=1;y<ROWS;y++){ctx.beginPath();ctx.moveTo(BX,BY+y*CELL);ctx.lineTo(BX+COLS*CELL,BY+y*CELL);ctx.stroke();}
+ if(selected&&turn==='player'&&!over){
+  ctx.fillStyle='rgba(90,190,110,.45)';
+  reachable(selected).forEach(p=>{rr(BX+p.x*CELL+5,BY+p.y*CELL+5,CELL-10,CELL-10,12);ctx.fill();});
+  targets(selected).forEach(t=>{ctx.strokeStyle='#e23b3b';ctx.lineWidth=5;
+   rr(BX+t.x*CELL+4,BY+t.y*CELL+4,CELL-8,CELL-8,14);ctx.stroke();});
+ }
+ for(const u of units){
+  const cx=BX+u.x*CELL+CELL/2,cy=BY+u.y*CELL+CELL/2,done=u.team==='player'&&u.moved&&u.attacked;
+  ctx.save();if(done)ctx.globalAlpha=.45;
+  ctx.fillStyle='rgba(60,45,20,.22)';ctx.beginPath();ctx.ellipse(cx,cy+30,30,9,0,0,7);ctx.fill();
+  const g=ctx.createRadialGradient(cx-12,cy-14,6,cx,cy,38);
+  if(u.team==='player'){g.addColorStop(0,'#6db3ff');g.addColorStop(1,'#1f5fd6');}
+  else{g.addColorStop(0,'#ff9a8a');g.addColorStop(1,'#d63a2a');}
+  ctx.fillStyle=u.flash>0?'#ffd23f':g;ctx.beginPath();ctx.arc(cx,cy,34,0,7);ctx.fill();
+  ctx.lineWidth=4;ctx.strokeStyle='#fffaf0';ctx.stroke();
+  if(u===selected){ctx.lineWidth=5;ctx.strokeStyle='#f2b705';ctx.beginPath();ctx.arc(cx,cy,41,0,7);ctx.stroke();}
+  ctx.fillStyle='#fff';ctx.textAlign='center';ctx.font='800 30px system-ui,sans-serif';
+  ctx.fillText(TYPES[u.type].letter,cx,cy+4);
+  ctx.font='600 13px system-ui,sans-serif';ctx.fillText(u.type,cx,cy+23);
+  // hp bar + number
+  ctx.fillStyle='rgba(0,0,0,.25)';rr(cx-30,cy-48,60,9,4);ctx.fill();
+  ctx.fillStyle=u.hp/u.maxHp>.4?'#3fbf5a':'#e23b3b';rr(cx-30,cy-48,60*Math.max(0,u.hp/u.maxHp),9,4);ctx.fill();
+  ctx.fillStyle='#2b2b3a';ctx.font='800 14px system-ui,sans-serif';ctx.fillText(u.hp+'',cx,cy-54);
+  ctx.restore();if(u.flash>0)u.flash--;
+ }
+ // panel
+ ctx.fillStyle='#fffaf0';rr(810,118,434,552,16);ctx.fill();ctx.strokeStyle='#d8c9a3';ctx.lineWidth=2;ctx.stroke();
+ ctx.fillStyle='#2b2b3a';ctx.textAlign='left';ctx.font='800 26px system-ui,sans-serif';
+ ctx.fillText(turn==='player'?'🔵 Your turn':'🔴 Enemy turn',830,162);
+ ctx.font='500 19px system-ui,sans-serif';ctx.fillStyle='#55503f';
+ const lines=wrap(msg,36);lines.slice(0,3).forEach((l,i)=>ctx.fillText(l,830,196+i*25));
+ ctx.font='700 20px system-ui,sans-serif';ctx.fillStyle='#2b2b3a';ctx.fillText('Selected',830,292);
+ ctx.font='500 19px system-ui,sans-serif';ctx.fillStyle='#55503f';
+ if(selected){ctx.fillText(selected.type+'  ·  HP '+selected.hp+'/'+selected.maxHp,830,322);
+  ctx.fillText(TYPES[selected.type].desc,830,350);
+  ctx.fillText('Move: '+(selected.moved?'used':'ready')+'   Attack: '+(selected.attacked?'used':'ready'),830,378);}
+ else ctx.fillText('Click a blue unit to command it.',830,322);
+ ctx.font='600 17px system-ui,sans-serif';ctx.fillStyle='#8a7d5c';
+ ctx.fillText('K Knight · A Archer (range 3) · R Rider (fast)',830,420);
+ ctx.fillText('Each unit: move once + attack once.',830,446);
+ btn(BTNS.end,turn==='player'&&!busy&&!over?'#1f5fd6':'#b9b2a0','#fff');
+ btn(BTNS.restart,'#efe6cd','#2b2b3a');
+ BTNS.mute.label=muted?'🔇 Sound off':'🔊 Sound on';btn(BTNS.mute,'#efe6cd','#2b2b3a');
+ ctx.font='500 16px system-ui,sans-serif';ctx.fillStyle='#8a7d5c';
+ ctx.fillText('Defeat every red unit to clear the level.',830,642);
+ if(over){
+  ctx.fillStyle='rgba(43,43,58,.55)';ctx.fillRect(0,0,1280,720);
+  ctx.fillStyle='#fffaf0';rr(340,220,600,300,20);ctx.fill();
+  ctx.fillStyle='#2b2b3a';ctx.textAlign='center';ctx.font='800 52px system-ui,sans-serif';
+  ctx.fillText(over==='lose'?'Defeat':over==='win'?'🏆 Victory!':'Level cleared!',640,320);
+  ctx.font='500 22px system-ui,sans-serif';ctx.fillStyle='#55503f';ctx.fillText(msg,640,365);
+  BTNS.big.label=over==='next'?'Next Level  ▶':over==='win'?'Play Again':'Try Again';
+  btn(BTNS.big,'#1f5fd6','#fff');
+ }
+}
+function wrap(s,n){const out=[];let cur='';for(const w of s.split(' ')){
+ if((cur+' '+w).trim().length>n){out.push(cur.trim());cur=w;}else cur+=' '+w;}if(cur.trim())out.push(cur.trim());return out;}
+function btn(b,bg,fg){ctx.fillStyle=bg;rr(b.x,b.y,b.w,b.h,14);ctx.fill();
+ ctx.fillStyle=fg;ctx.textAlign='center';ctx.font='800 24px system-ui,sans-serif';
+ ctx.fillText(b.label,b.x+b.w/2,b.y+b.h/2+8);}
+setup(1);
+</script></body></html>
